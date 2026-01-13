@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 수업 반응 & 이름 기록</title>
+    <style>
+        body { font-family: 'Pretendard', sans-serif; background: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .main-card { background: white; padding: 30px; border-radius: 25px; box-shadow: 0 15px 35px rgba(0,0,0,0.1); text-align: center; width: 600px; }
+        #webcam-container { margin: 20px auto; border-radius: 20px; overflow: hidden; width: 400px; height: 400px; background: #000; border: 5px solid #eee; }
+        canvas { width: 100% !important; height: 100% !important; }
+        
+        .input-group { margin-bottom: 20px; }
+        input[type="text"] { padding: 12px; border-radius: 10px; border: 1px solid #ddd; width: 200px; font-size: 1rem; }
+        
+        .start-btn { background: #007aff; color: white; padding: 12px 30px; border: none; border-radius: 50px; font-size: 1rem; cursor: pointer; }
+        #label-container { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+        .response-card { background: #f8f9fa; padding: 15px 5px; border-radius: 15px; border: 2px solid #eee; transition: all 0.3s ease; opacity: 0.5; }
+        .emoji { font-size: 1.8rem; display: block; margin-bottom: 5px; }
+        .label-name { font-weight: bold; font-size: 0.9rem; color: #666; }
+        .active-평상시 { opacity: 1; border-color: #adb5bd; }
+        .active-보충 { background: #fff9db; border-color: #fab005; opacity: 1; transform: scale(1.1); }
+        .active-발표 { background: #e7f5ff; border-color: #228be6; opacity: 1; transform: scale(1.1); }
+        .active-하트 { background: #fff5f5; border-color: #fa5252; opacity: 1; transform: scale(1.1); }
+        #log { margin-top: 15px; font-size: 0.9rem; color: #007aff; height: 20px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="main-card">
+    <h1>📊 실시간 수업 반응 수집</h1>
+    
+    <div class="input-group" id="setup-area">
+        <input type="text" id="userName" placeholder="이름을 입력하세요" onkeypress="if(event.keyCode==13) {init();}">
+        <button class="start-btn" type="button" onclick="init()">시작하기</button>
+    </div>
+
+    <div id="webcam-container"></div>
+    <div id="log">이름 입력 후 시작 버튼이나 엔터를 눌러주세요.</div>
+    <div id="label-container"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+<script type="text/javascript">
+    var scriptURL = "https://script.google.com/macros/s/AKfycbwS49R6jDjV2WmYfU7zmBO7ycrhTadSB-OHRKae2snFQfDSeURi7gH-XCVVOx2rv4tO/exec";
+
+    let model, webcam, labelContainer, maxPredictions;
+    let studentName = "";
+    let lastSentTime = 0;
+    let lastReaction = "";
+
+    async function init() {
+        studentName = document.getElementById("userName").value;
+        if (!studentName) {
+            alert("이름을 입력해야 시작할 수 있습니다!");
+            return;
+        }
+
+        document.getElementById("setup-area").style.display = "none";
+        document.getElementById("log").innerText = studentName + "님, 환영합니다! 인식 중...";
+
+        const URL = "https://teachablemachine.withgoogle.com/models/m4Ec_uZt3/";
+        model = await tmImage.load(URL + "model.json", URL + "metadata.json");
+        maxPredictions = model.getTotalClasses();
+
+        webcam = new tmImage.Webcam(400, 400, true); 
+        await webcam.setup();
+        await webcam.play();
+        window.requestAnimationFrame(loop);
+
+        document.getElementById("webcam-container").appendChild(webcam.canvas);
+        labelContainer = document.getElementById("label-container");
+        
+        const emojis = { "보충": "🙋‍♂️", "발표": "📢", "하트": "❤️", "평상시": "😶" };
+        for (let i = 0; i < maxPredictions; i++) {
+            const className = model.getClassLabels()[i];
+            const card = document.createElement("div");
+            card.className = "response-card";
+            card.id = "card-" + i;
+            card.innerHTML = `<span class="emoji">${emojis[className] || '❓'}</span><span class="label-name">${className}</span>`;
+            labelContainer.appendChild(card);
+        }
+    }
+
+    async function loop() {
+        webcam.update();
+        await predict();
+        window.requestAnimationFrame(loop);
+    }
+
+    async function predict() {
+        const prediction = await model.predict(webcam.canvas);
+        let currentBestReaction = "";
+        let bestProbability = 0;
+
+        for (let i = 0; i < maxPredictions; i++) {
+            const className = prediction[i].className;
+            const probability = prediction[i].probability;
+            const card = document.getElementById("card-" + i);
+
+            if (probability > 0.85) {
+                card.classList.add("active-" + className);
+                currentBestReaction = className;
+                bestProbability = probability;
+            } else {
+                card.classList.remove("active-" + className);
+            }
+        }
+
+        let now = Date.now();
+        if (currentBestReaction !== "" && currentBestReaction !== "평상시" && currentBestReaction !== lastReaction) {
+            if (now - lastSentTime > 3000) { 
+                sendDataToSheet(currentBestReaction, bestProbability);
+                lastSentTime = now;
+                lastReaction = currentBestReaction;
+            }
+        } else if (currentBestReaction === "평상시") {
+            lastReaction = "평상시";
+        }
+    }
+
+    function sendDataToSheet(reaction, confidence) {
+        document.getElementById("log").innerText = reaction + " 전송 중...";
+        
+        fetch(scriptURL, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+                reaction: reaction, 
+                confidence: confidence.toFixed(2),
+                name: studentName
+            })
+        }).then(() => {
+            document.getElementById("log").innerText = "기록 완료: " + reaction;
+            setTimeout(() => { document.getElementById("log").innerText = studentName + "님 인식 중..."; }, 2000);
+        });
+    }
+</script>
+</body>
+</html>
